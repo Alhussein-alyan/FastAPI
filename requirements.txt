@@ -1,0 +1,7 @@
+fastapi
+uvicorn
+pandas
+pyarrow
+adlfs
+azure-identity
+python-dotenv
