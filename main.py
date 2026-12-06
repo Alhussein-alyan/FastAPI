@@ -6,9 +6,8 @@ import pandas as pd
 
 app = FastAPI(title="SmartBuild HQ API")
 
-# تفعيل CORS للسماح لـ GitHub Pages بقراءة البيانات
-# بعد نشر الواجهة، استبدل "*" بدومينك تحديداً مثل: "https://alhussein-alyan.github.io"
 ALLOWED_ORIGINS = [
+    "https://alhussein-alyan.github.io",
     "*",
 ]
 
@@ -21,18 +20,39 @@ app.add_middleware(
 )
 
 STORAGE_ACCOUNT = os.getenv("AZURE_STORAGE_ACCOUNT", "stsmartbuildalhussein")
-CONTAINER_NAME = os.getenv("AZURE_CONTAINER_NAME", "smartbuild") # عدّل اسم الـ container حسب الموجود عندك
-CONNECTION_STRING = os.getenv("AZURE_STORAGE_CONNECTION_STRING")
+CONTAINER_NAME = os.getenv("AZURE_CONTAINER_NAME", "bronze")
+CONNECTION_STRING = os.getenv("AZURE_STORAGE_CONNECTION_STRING", "")
+ACCOUNT_KEY = os.getenv("AZURE_STORAGE_ACCOUNT_KEY", "")
+SAS_TOKEN = os.getenv("AZURE_STORAGE_SAS_TOKEN", "")
 
-# كاش بسيط لمدة 60 ثانية لتسريع الاستجابة للداشبورد
 CACHE_TTL_SECONDS = 60
 _cache: dict[str, tuple[float, object]] = {}
 
 
+def _parse_connection_string(conn_str: str) -> dict[str, str]:
+    parts: dict[str, str] = {}
+    for item in conn_str.split(";"):
+        if "=" in item:
+            k, v = item.split("=", 1)
+            parts[k.strip()] = v.strip()
+    return parts
+
+
 def get_storage_options() -> dict:
-    if CONNECTION_STRING:
-        return {"connection_string": CONNECTION_STRING}
-    return {"account_name": STORAGE_ACCOUNT}
+    options: dict = {}
+    parsed = _parse_connection_string(CONNECTION_STRING) if CONNECTION_STRING else {}
+
+    account_name = parsed.get("AccountName") or STORAGE_ACCOUNT
+    account_key = ACCOUNT_KEY or parsed.get("AccountKey")
+
+    if account_name:
+        options["account_name"] = account_name
+    if account_key:
+        options["account_key"] = account_key
+    elif SAS_TOKEN:
+        options["sas_token"] = SAS_TOKEN
+
+    return options
 
 
 def read_parquet_cached(key: str, path: str) -> pd.DataFrame:
@@ -47,14 +67,30 @@ def read_parquet_cached(key: str, path: str) -> pd.DataFrame:
 
 @app.get("/health")
 def health_check():
-    return {"status": "ok", "storage_account": STORAGE_ACCOUNT}
+    opts = get_storage_options()
+    auth_mode = (
+        "account_key"
+        if "account_key" in opts
+        else "sas_token"
+        if "sas_token" in opts
+        else "default_credential"
+    )
+    return {
+        "status": "ok",
+        "storage_account": opts.get("account_name", STORAGE_ACCOUNT),
+        "container": CONTAINER_NAME,
+        "auth_mode": auth_mode,
+    }
 
 
 @app.get("/api/dashboard")
 def get_dashboard_data(zone_id: str | None = None):
     try:
-        kpis_path = "abfs://bronze@stsmartbuildalhussein.dfs.core.windows.net/gold/zone_hourly_kpis.parquet"
-        readings_path = "abfs://bronze@stsmartbuildalhussein.dfs.core.windows.net/silver/iot_readings_clean.parquet"
+        opts = get_storage_options()
+        active_account = opts.get("account_name", STORAGE_ACCOUNT)
+        base_uri = f"abfs://{CONTAINER_NAME}@{active_account}.dfs.core.windows.net"
+        kpis_path = f"{base_uri}/gold/zone_hourly_kpis.parquet"
+        readings_path = f"{base_uri}/silver/iot_readings_clean.parquet"
 
         df_kpis = read_parquet_cached("kpis", kpis_path)
         df_readings = read_parquet_cached("readings", readings_path)
